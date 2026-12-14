@@ -9,8 +9,8 @@ A hands-on Windows Server 2022 Active Directory environment built in Azure, then
 | # | Lab | Focus | Status |
 |---|-----|-------|--------|
 | 1 | [Domain Build](labs/lab01-domain-build/) | Windows Server 2022 DC + member server in Azure, static IP/DNS, RDP restricted by NSG | ✅ Complete |
-| 2 | Identity & Least Privilege | OU design, CSV-driven user provisioning, role-based groups, tiered admin accounts, delegated help desk rights | Next |
-| 3 | Group Policy Hardening | Password/lockout policy, fine-grained admin policy, LLMNR disabled, script block logging, advanced audit policy | Planned |
+| 2 | [Identity & Least Privilege](labs/lab02-identity-least-privilege/) | OU design, CSV-driven user provisioning, role-based groups, tiered admin accounts, delegated help desk rights | ✅ Complete |
+| 3 | Group Policy Hardening | Password/lockout policy, fine-grained admin policy, LLMNR disabled, script block logging, advanced audit policy | Next |
 | 4 | Windows Event Detection | Simulated password spray, lockout, and privilege escalation; hunting with PowerShell and Microsoft Sentinel KQL; MITRE ATT&CK mapping | Planned |
 | 5 | PowerShell AD Audit Tool | Script that flags stale accounts, weak password settings, Kerberoastable SPNs, and privileged access outside the tiering model | Planned |
 
