@@ -2,7 +2,7 @@
 
 A hands-on Windows Server 2022 Active Directory environment built in Azure, then secured, monitored, and audited the way a SOC or GRC team would in a real enterprise domain. Every lab uses PowerShell, and every control is mapped to CIS and NIST 800-53.
 
-> **Status:** In progress (started October 2026). Each lab's folder is added as it's completed, with its README, scripts, and evidence.
+> **Status:** All five labs complete (October–December 2026). Each lab's folder includes its README, scripts, and evidence.
 
 ## Labs
 
@@ -12,7 +12,7 @@ A hands-on Windows Server 2022 Active Directory environment built in Azure, then
 | 2 | [Identity & Least Privilege](labs/lab02-identity-least-privilege/) | OU design, CSV-driven user provisioning, role-based groups, tiered admin accounts, delegated help desk rights | ✅ Complete |
 | 3 | [Group Policy Hardening](labs/lab03-gpo-hardening/) | Password/lockout policy, fine-grained admin policy, LLMNR disabled, script block logging, advanced audit policy, exported GPO report as audit evidence | ✅ Complete |
 | 4 | [Windows Event Detection](labs/lab04-windows-detection/) | Simulated password spray (Kerberos and NTLM paths), brute-force lockout, and privilege escalation; hunted each in the Security log with PowerShell, traced the attack to its source host, and mapped it to MITRE ATT&CK | ✅ Complete |
-| 5 | PowerShell AD Audit Tool | Script that flags stale accounts, weak password settings, Kerberoastable SPNs, and privileged access outside the tiering model | Next |
+| 5 | [PowerShell AD Audit Tool](labs/lab05-ad-audit-tool/) | Read-only script that flags stale accounts, weak password settings, Kerberoastable SPNs, and privileged access outside the tiering model; documented before/after remediation cycle (12 findings to 9) with risk acceptances | ✅ Complete |
 
 ## Environment
 
