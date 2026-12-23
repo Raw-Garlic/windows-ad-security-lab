@@ -1,12 +1,12 @@
 # Lab 4 — Windows Event Detection: Password Spray, Lockout, and Privilege Changes
 
-**Objective:** Simulate three common attack patterns against my own lab Active Directory domain, hunt each one in the Windows Security log with PowerShell (`Get-WinEvent`), and map the activity to MITRE ATT&CK.
+**Objective:** Simulate three common attack patterns against my own lab Active Directory domain, hunt each one in the Windows Security log with PowerShell (`Get-WinEvent`), map the activity to MITRE ATT&CK, then forward the logs to Microsoft Sentinel and detect the attacks with KQL.
 
 **Environment:** `lab.local` domain in Azure (`rg-ad-lab`, westus2) — `dc01` (10.0.0.4, domain controller + DNS) and `srv01` (10.0.0.5, member server), Windows Server 2022. Audit policy comes from the `SEC-Server-Hardening` GPO built in [Lab 3](../lab03-gpo-hardening/).
 
 > All simulations ran only against my own isolated lab domain. No real credentials were used; every script prompts with `Read-Host` instead of hard-coding passwords.
 
-> **Timestamps in screenshots are UTC** (the VMs' clock). The lab was run the evening of Dec 16, 2026 Pacific time, which shows as early Dec 17 UTC.
+> **Timestamps in screenshots are UTC** (the VMs' clock). The lab was run the evening of Dec 16, 2026 Pacific time, which shows as early Dec 17 UTC. The Sentinel section was run on Dec 22, 2026; the portal shows Pacific time, so the same activity reads as Dec 22 there and Dec 23 on the VMs.
 
 ---
 
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 1 | Password spray | One password (`Winter2026!`) tried once against all 5 users — **twice**: once by hostname (`\\dc01`, Kerberos) and once by IP (`\\10.0.0.4`, forces NTLM) | `srv01` as local account `localadmin` |
 | 2 | Brute force → lockout | 6 wrong passwords against `tom.okafor` | `srv01` as `localadmin` |
-| 3 | Persistence + privilege escalation | Created `svc-backup` and added it to **Domain Admins** (deliberately bad — [Lab 5](../lab05-ad-audit-tool/)'s audit tool catches and removes it) | `dc01` as `labadmin` |
+| 3 | Persistence + privilege escalation | Created `svc-backup` and added it to **Domain Admins** (deliberately bad — [Lab 5](../lab05-ad-audit-tool/)'s audit tool catches it, and I then remove it by hand) | `dc01` as `labadmin` |
 
 Then, as the delegated help desk admin `adm-priya.nair` (not a Domain Admin, not even an elevated session), I unlocked Tom — testing the `lockoutTime` delegation from [Lab 2](../lab02-identity-least-privilege/).
 
@@ -82,12 +82,83 @@ The DC shows *that* failures came from 10.0.0.5. srv01's process creation events
 
 ---
 
+## Microsoft Sentinel and KQL
+
+I re-ran the attacks with dc01 forwarding its Security log to Microsoft Sentinel, then rebuilt the detections in KQL. All queries are in [`sentinel-kql.md`](sentinel-kql.md).
+
+**Result:** the improved query found **10 of 10** spray attempts. The 4625-only query I started from found **5 of 10**. The scheduled rule then raised an incident with the correct source IP.
+
+### Pipeline
+
+dc01 → Azure Monitor Agent → data collection rule (`dcr-dc01-security`) → Log Analytics workspace (`law-ad-lab`) → Microsoft Sentinel
+
+I collected [All Security Events](screenshots/sentinel-01-dcr-all-security-events.png) because Microsoft's Common and Minimal event sets both leave out 4776. I also set a 1 GB daily ingestion cap before any logs were flowing.
+
+Before attacking anything, I confirmed that normal events were arriving and that there were no failed logons yet:
+
+![Baseline events from dc01](screenshots/sentinel-02-baseline-events.png)
+
+### Password spray: 5 of 10 vs. 10 of 10
+
+I sprayed all 5 users from srv01 over [both paths](screenshots/sentinel-03-password-spray.png), then looked at the raw events before writing any detection:
+
+![Raw failures in Sentinel](screenshots/sentinel-04-raw-failures.png)
+
+| Path | Event | Source IP recorded | Problem for detection |
+|---|---|---|---|
+| Kerberos | 4771 `0x18` | `::ffff:10.0.0.5` | Not covered by a 4625-only query |
+| NTLM | 4625 `0xC000006A` | `10.0.0.5` | None |
+| NTLM | 4776 `0xC000006A` | Blank | No source IP, and duplicates the 4625s |
+
+The starting query checked only 4625 and saw half the attack. It would have returned nothing for a Kerberos-only spray:
+
+![4625-only query finds 5 attempts](screenshots/sentinel-05-guide-query-5-attempts.png)
+
+The improved query covers 4771 and 4625 and strips the `::ffff:` prefix, so one attacker counts as one source:
+
+![Improved query finds 10 attempts](screenshots/sentinel-06-improved-query-10-attempts.png)
+
+### Lockout timeline
+
+Tom locked after 3 brute-force attempts because his 2 failures from the spray, 11 minutes earlier, still counted. The timeline shows `0x18` changing to `0x12` at the 4740 lockout, a second run of 6 attempts against the locked account, and the 4767 [unlock by `adm-priya.nair`](screenshots/sentinel-07-lockout-unlock.png).
+
+![Lockout and unlock timeline](screenshots/sentinel-09-lockout-timeline.png)
+
+### Privileged group change
+
+I [added `svc-backup` back to Domain Admins](screenshots/sentinel-08-svc-backup-added.png). One 4728 row answered who made the change, which account was added, and which group it joined:
+
+![Event 4728 in Sentinel](screenshots/sentinel-10-event-4728.png)
+
+I removed the account about 4 minutes later and [checked for leftovers](screenshots/sentinel-11-svc-backup-removed.png). `adminCount` was blank and inheritance was still on, unlike in [Lab 5](../lab05-ad-audit-tool/), where a longer membership had changed both.
+
+### Scheduled analytics rule and incident
+
+I saved the improved query as a [scheduled rule](screenshots/sentinel-13-active-rule.png) that runs every 10 minutes over the last hour, tagged **T1110.003**, with the source IP mapped as an entity.
+
+![Analytics rule settings](screenshots/sentinel-12-rule-review.png)
+
+Its first run raised a Medium incident for `10.0.0.5`:
+
+![Sentinel incident](screenshots/sentinel-14-incident.png)
+
+I closed it as **Benign Positive - Security Testing**. The detection was accurate and the activity was authorized, so "false positive" would have been the wrong label.
+
+![Case closed as benign positive](screenshots/sentinel-15-case-closed.png)
+
+### Cost and cleanup
+
+The whole exercise ingested [446 events, 0.29 MB](screenshots/sentinel-16-data-usage.png), which is about a tenth of a cent at the $4.30 per GB pay-as-you-go list price. I deleted the data collection rule and the workspace afterward.
+
+---
+
 ## MITRE ATT&CK mapping
 
 | Activity | Evidence | Technique | Tactic |
 |---|---|---|---|
 | Password spray (Kerberos) | 5× 4771 `0x18` from 10.0.0.5 | T1110.003 Password Spraying | Credential Access (TA0006) |
 | Password spray (NTLM) | 5× 4625 + 4776 `0xC000006A` from 10.0.0.5 | T1110.003 Password Spraying | Credential Access (TA0006) |
+| Password spray (both paths, Sentinel rule) | Incident for 10.0.0.5, 5 users, 4771 + 4625 | T1110.003 Password Spraying | Credential Access (TA0006) |
 | Brute force → lockout | 4771 `0x18` → `0x12`; 4740 for tom.okafor, caller SRV01 | T1110.001 Password Guessing | Credential Access (TA0006) |
 | svc-backup created | 4720 | T1136.002 Create Account: Domain Account | Persistence (TA0003) |
 | svc-backup → Domain Admins | 4728 | T1098 Account Manipulation | Persistence (TA0003) / Privilege Escalation (TA0004) |
@@ -106,6 +177,16 @@ The DC shows *that* failures came from 10.0.0.5. srv01's process creation events
 - **Command-line logging cuts both ways.** It gave full attribution, but it also wrote guessed passwords into the Security log. Audit logs hold sensitive data and need access control (NIST AU-9).
 - **Field positions verified, not assumed.** Parsed fields by index (4625 `[5]`/`[19]`, 4771 `[0]`/`[4]`/`[6]`, 4728 `[0]`/`[2]`/`[6]`) and checked each against the raw output.
 
+### From the Sentinel section
+
+- **An empty result came from the wrong workspace, not a broken pipeline.** Advanced hunting defaulted to an older lab's workspace, so my first query returned 0 rows. I now check the selected workspace first.
+- **The documentation had moved on.** Sentinel is moving to the Defender portal. Content hub redirected there even after I turned redirection off, so I did part of the work in each portal.
+- **The incident's times were not the attack's times.** First and last activity (3:38 to 4:38 PM) matched the rule's 1-hour lookback. The query's `FirstSeen` showed the spray actually began at 4:06:06 PM.
+- **The incident was hidden by default.** Its priority score was 2, and the Cases page filters to 15-100.
+- **I ruled out an unrelated failure.** One `labadmin` 4776 appeared 5 minutes before the spray. It was my own mistyped password.
+- **Detection tradeoff:** the rule uses a 1-hour window instead of `bin(TimeGenerated, 10m)`, so a spray that crosses a bin boundary isn't split. The cost is that a brute force from the same source is added to the count (13 attempts instead of 10). A slow spray spread over more than an hour could still get past it.
+- **Suppression tradeoff:** the rule stops for 1 hour after an alert to avoid repeats, so a second spray in that hour would not raise a new one.
+
 ---
 
 ## Compliance mapping
@@ -123,5 +204,4 @@ The DC shows *that* failures came from 10.0.0.5. srv01's process creation events
 ## Files
 
 - [`hunt-queries.ps1`](hunt-queries.ps1) — every hunt query used in this lab (read-only; makes no changes)
-
-**Optional next step (not yet done):** forward these events to Microsoft Sentinel via the AMA connector and rebuild the detections in KQL as scheduled analytics rules.
+- [`sentinel-kql.md`](sentinel-kql.md) — every KQL query used in the Sentinel section, plus the scheduled rule settings
